@@ -317,14 +317,15 @@ func (g *parentKeys) of(field *meta.Field, row unsafe.Pointer) []int32 {
 }
 
 // boundKeys returns keys as the values of an IN. They are bound from one block,
-// by pointer, which puts each in its qb.Expr with no allocation.
-func boundKeys(keys []any) []qb.Expr {
+// by pointer, which puts each in its qb.Expr with no allocation. secret hides
+// the keys from logs, as a Sensitive foreign key's are.
+func boundKeys(keys []any, secret bool) []qb.Expr {
 	// One key, as the parent of a Find has, fits in one allocation.
 	if len(keys) == 1 {
 		one := &struct {
 			values [1]qb.Expr
 			param  qb.Param
-		}{param: qb.Param{Value: keys[0]}}
+		}{param: qb.Param{Value: hiddenKey(keys[0], secret)}}
 
 		one.values[0] = &one.param
 
@@ -335,7 +336,7 @@ func boundKeys(keys []any) []qb.Expr {
 	params := make([]qb.Param, len(keys))
 
 	for i, k := range keys {
-		params[i].Value = k
+		params[i].Value = hiddenKey(k, secret)
 		values[i] = &params[i]
 	}
 
@@ -343,11 +344,14 @@ func boundKeys(keys []any) []qb.Expr {
 }
 
 // fetchRelated returns the rows of sub whose column field is one of keys.
+// secret hides the keys from logs, as one side of a relation marked Sensitive
+// makes them.
 func fetchRelated[R any](
 	ctx context.Context,
 	sub *Query[R],
 	field *meta.Field,
 	keys []any,
+	secret bool,
 ) ([]*R, error) {
 	if err := sub.readyToRead(); err != nil {
 		return nil, err
@@ -360,7 +364,7 @@ func fetchRelated[R any](
 
 		q.where = append(
 			q.where,
-			qb.In{Left: q.sources[0].col(field), Values: boundKeys(batch), Array: true},
+			qb.In{Left: q.sources[0].col(field), Values: boundKeys(batch, secret), Array: true},
 		)
 
 		q.need(field)
@@ -497,7 +501,7 @@ func loadPivot[R any](
 	targets := &parentKeys{}
 
 	for batch := range slices.Chunk(groups.keys, loadSize(sub.state.dialect)) {
-		values := boundKeys(batch)
+		values := boundKeys(batch, sensitiveLink(link))
 
 		stmt := &qb.Select{
 			Columns: []qb.Selected{
@@ -640,7 +644,7 @@ func loadMany[R any](
 		q.limit, q.offset = nil, nil
 	}
 
-	children, err := fetchRelated(ctx, q, field, groups.keys)
+	children, err := fetchRelated(ctx, q, field, groups.keys, sensitiveLink(link))
 	if err != nil {
 		return err
 	}
@@ -832,7 +836,7 @@ func loadOne[R any](
 		sub.limit, sub.offset = nil, nil
 	}
 
-	children, err := fetchRelated(ctx, sub, field, groups.keys)
+	children, err := fetchRelated(ctx, sub, field, groups.keys, sensitiveLink(link))
 	if err != nil {
 		return err
 	}

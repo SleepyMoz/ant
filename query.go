@@ -578,6 +578,10 @@ func (q *Query[T]) read(
 	key *meta.Field,
 	keyValue any,
 ) ([]*T, error) {
+	// A key that is Sensitive stays out of logs however the read is built,
+	// from its plan or from a statement.
+	keyValue = hideKey(keyValue, key)
+
 	if text, args, ok := q.cachedSQL(key, keyValue, limit); ok {
 		return q.fetchSQL(ctx, limit, text, args)
 	}

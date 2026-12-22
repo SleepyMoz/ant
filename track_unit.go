@@ -2230,14 +2230,14 @@ func matchConds(model *meta.Model, checks []*meta.Field, values []any, filtered 
 	out := make([]qb.Cond, 0, len(values)+len(model.Filters))
 
 	for i, f := range model.Keys {
-		out = append(out, qb.CompareValue(model.ColumnOf(f), qb.OpEq, values[i]))
+		out = append(out, qb.CompareValue(model.ColumnOf(f), qb.OpEq, hideKey(values[i], f)))
 	}
 
 	for i, f := range checks {
 		if v := values[len(model.Keys)+i]; v == nil {
 			out = append(out, qb.IsNull{Left: model.ColumnOf(f)})
 		} else {
-			out = append(out, qb.CompareValue(model.ColumnOf(f), qb.OpEq, v))
+			out = append(out, qb.CompareValue(model.ColumnOf(f), qb.OpEq, hideKey(v, f)))
 		}
 	}
 

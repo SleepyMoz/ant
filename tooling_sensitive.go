@@ -139,6 +139,32 @@ func reads(node any, secret func(qb.Column) bool) bool {
 	return false
 }
 
+// hideKey hides v from logs when field is Sensitive, as a primary key or a
+// foreign key a caller passes is. A value already hidden stays as it is.
+func hideKey(v any, field *meta.Field) any {
+	return hiddenKey(v, field != nil && field.Sensitive)
+}
+
+// sensitiveLink reports whether either side of a relation is Sensitive, so that
+// the keys an include passes to the other side stay out of logs.
+func sensitiveLink(link meta.Link) bool {
+	return link.Local != nil && link.Local.Sensitive ||
+		link.Foreign != nil && link.Foreign.Sensitive
+}
+
+// hiddenKey hides v from logs if secret, unless it is hidden already.
+func hiddenKey(v any, secret bool) any {
+	if !secret {
+		return v
+	}
+
+	if _, done := v.(qb.Secret); done {
+		return v
+	}
+
+	return qb.Secret{V: v}
+}
+
 // hidden binds v as a parameter, hidden from logs if secret.
 func hidden(v any, secret bool) qb.Param {
 	if secret {

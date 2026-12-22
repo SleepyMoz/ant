@@ -225,3 +225,131 @@ func TestSensitiveValuesEverywhere(t *testing.T) {
 		}
 	})
 }
+
+// Session is keyed by a token that must never reach a log, and Step points at
+// its session by that token, a foreign key that is Sensitive too.
+type Session struct {
+	Token string
+	Agent string
+	Steps []Step
+}
+
+// Step belongs to a Session through its token.
+type Step struct {
+	ID      int64
+	Token   string
+	Message string
+	Session *Session
+}
+
+var (
+	Sessions = ant.Fields[Session]()
+	Steps    = ant.Fields[Step]()
+)
+
+func (Session) Configure(b *ant.ModelBuilder[Session]) {
+	b.Key(&Sessions.Token)
+	b.Column(&Sessions.Token).Sensitive()
+	b.HasMany(&Sessions.Steps).ForeignKey(&Steps.Token)
+}
+
+func (Step) Configure(b *ant.ModelBuilder[Step]) {
+	b.Column(&Steps.Token).Sensitive()
+	b.BelongsTo(&Steps.Session).ForeignKey(&Steps.Token).References(&Sessions.Token).OnDelete(ant.Cascade)
+}
+
+// SessionDB holds them.
+type SessionDB struct {
+	ant.Context
+	Sessions ant.Table[Session]
+	Steps    ant.Table[Step]
+}
+
+// A Sensitive key or foreign key stays out of logs whichever call binds it.
+func TestSensitiveKeysStayOutOfLogs(t *testing.T) {
+	const ddl = `CREATE TABLE sessions (token TEXT PRIMARY KEY, agent TEXT NOT NULL);
+CREATE TABLE steps (id BIGSERIAL PRIMARY KEY, token TEXT NOT NULL REFERENCES sessions (token) ON DELETE CASCADE, message TEXT NOT NULL)`
+
+	fixture.Each(t, func(t *testing.T, target fixture.Target) {
+		ctx := t.Context()
+
+		var logs bytes.Buffer
+
+		logger := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+		db := fixture.OpenWith[SessionDB](t, target, ddl, ant.WithLogger(logger, ant.LogValues()))
+
+		shapes := map[string]func(secret string) error{
+			"Find": func(s string) error {
+				_, err := db.Sessions.Find(ctx, s)
+
+				return err
+			},
+			"FindKey": func(s string) error {
+				_, err := db.Sessions.FindKey(ctx, s)
+
+				return err
+			},
+			"Reload": func(s string) error {
+				return db.Sessions.Reload(ctx, &Session{Token: s})
+			},
+			"DeleteByID": func(s string) error {
+				return db.Sessions.DeleteByID(ctx, s)
+			},
+			"Load": func(s string) error {
+				parents, err := db.Sessions.Where(ant.Eq(&Sessions.Token, s)).All(ctx)
+				if err != nil {
+					return err
+				}
+
+				logs.Reset()
+
+				return db.Sessions.Load(ctx, &Sessions.Steps, parents...)
+			},
+			"LoadOne": func(s string) error {
+				children, err := db.Steps.Where(ant.Eq(&Steps.Token, s)).All(ctx)
+				if err != nil {
+					return err
+				}
+
+				logs.Reset()
+
+				return db.Steps.LoadOne(ctx, &Steps.Session, children...)
+			},
+			"SaveChanges": func(s string) error {
+				tracked := fixture.Open[SessionDB](
+					t,
+					target,
+					ant.WithTracking(true),
+					ant.WithLogger(logger, ant.LogValues()),
+				)
+
+				session, err := tracked.Sessions.Find(ctx, s)
+				if err != nil {
+					return err
+				}
+
+				session.Agent = "changed"
+				logs.Reset()
+
+				return tracked.SaveChanges(ctx)
+			},
+		}
+
+		secrets := make(map[string]string, len(shapes))
+
+		for name := range shapes {
+			secret := "leak-" + strings.ToLower(name)
+			secrets[name] = secret
+
+			require.NoError(t, db.Sessions.InsertOnly(ctx, &Session{Token: secret, Agent: "agent"}))
+			require.NoError(t, db.Steps.InsertOnly(ctx, &Step{Token: secret, Message: "hello"}))
+		}
+
+		for name, run := range shapes {
+			logs.Reset()
+
+			require.NoError(t, run(secrets[name]), name)
+			require.NotContains(t, logs.String(), secrets[name], name)
+		}
+	})
+}
