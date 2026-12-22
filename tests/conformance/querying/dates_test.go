@@ -1,6 +1,7 @@
 package querying
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -57,6 +58,72 @@ func TestConformanceDates(t *testing.T) {
 		} else {
 			require.ErrorIs(t, err, ant.ErrUnsupported)
 		}
+	})
+}
+
+type UnixClock struct {
+	ID      int64
+	Seconds ant.UnixTime
+	Millis  ant.UnixMilli
+}
+
+func (UnixClock) Configure(b *ant.ModelBuilder[UnixClock]) { b.Table("conf_unix_clocks") }
+
+var UnixClocks = ant.Fields[UnixClock]()
+
+type UnixClockDB struct {
+	ant.Context
+	Clocks ant.Table[UnixClock]
+}
+
+// Past and Future compare a column that stores a time as a Unix integer with
+// the clock as an integer of the same unit, on every database (#623).
+func TestConformanceUnixClockPredicates(t *testing.T) {
+	testdb.ForEach(t, func(t *testing.T, target testdb.Target) {
+		ctx := t.Context()
+
+		_, err := target.DB.ExecContext(ctx, `CREATE TABLE conf_unix_clocks (id `+
+			fixture.Serials[target.Name]+`, seconds BIGINT NOT NULL, millis BIGINT NOT NULL)`)
+		require.NoError(t, err)
+
+		t.Cleanup(func() {
+			_, _ = target.DB.ExecContext(context.Background(), "DROP TABLE conf_unix_clocks")
+		})
+
+		db, err := ant.Open[UnixClockDB](ctx, target.Dialect, target.DSN)
+		require.NoError(t, err)
+		t.Cleanup(func() { db.Close() })
+
+		now := time.Now()
+		past, future := now.Add(-time.Hour), now.Add(time.Hour)
+
+		require.NoError(t, db.Clocks.Insert(ctx,
+			&UnixClock{Seconds: ant.UnixTime{Time: past}, Millis: ant.UnixMilli{Time: past}},
+			&UnixClock{Seconds: ant.UnixTime{Time: future}, Millis: ant.UnixMilli{Time: future}},
+		))
+
+		for _, field := range []struct {
+			name string
+			cond ant.Cond
+		}{
+			{"Past seconds", ant.Past(&UnixClocks.Seconds)},
+			{"Future seconds", ant.Future(&UnixClocks.Seconds)},
+			{"Past millis", ant.Past(&UnixClocks.Millis)},
+			{"Future millis", ant.Future(&UnixClocks.Millis)},
+		} {
+			count, err := db.Clocks.Where(field.cond).Count(ctx)
+			require.NoError(t, err, field.name)
+			require.EqualValues(t, 1, count, field.name)
+		}
+
+		n, err := db.Clocks.Where(ant.Past(&UnixClocks.Millis)).Delete(ctx)
+		require.NoError(t, err)
+		require.EqualValues(t, 1, n)
+
+		left, err := db.Clocks.All(ctx)
+		require.NoError(t, err)
+		require.Len(t, left, 1)
+		require.WithinDuration(t, future, left[0].Millis.Time, time.Millisecond)
 	})
 }
 

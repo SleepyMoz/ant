@@ -49,6 +49,9 @@ var syntax = dialect.Syntax{
 	// the driver writes with _time_format=sqlite. Without it the driver wrote
 	// Go's time.String, which they read as NULL (#216).
 	TimeLayout: timeLayout,
+	// The current time as an integer, for a column that stores a time as one.
+	UnixSecondsNow: "CAST(strftime('%s', 'now') AS INTEGER)",
+	UnixMillisNow:  "CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)",
 	// A NUMERIC column keeps a decimal as a REAL, which holds 15 significant
 	// digits for sure (#460).
 	DecimalDigits: 15,

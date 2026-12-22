@@ -76,6 +76,11 @@ type Star struct{}
 // or what Syntax.Now gives.
 type Now struct{}
 
+// UnixNow is the database's current time as a whole number since 1970, to
+// compare a column that stores a time that way: seconds, or milliseconds when
+// Milli is set.
+type UnixNow struct{ Milli bool }
+
 // Default is the DEFAULT keyword in an INSERT.
 type Default struct{}
 
@@ -158,6 +163,7 @@ func (Column) expr()   {}
 func (Param) expr()    {}
 func (Star) expr()     {}
 func (Now) expr()      {}
+func (UnixNow) expr()  {}
 func (Default) expr()  {}
 func (Func) expr()     {}
 func (Fragment) expr() {}

@@ -95,6 +95,8 @@ func shared(missing ...dialect.Feature) dialect.Syntax {
 		HashComments:        true,
 		NoDollarQuotes:      true,
 		Now:                 "UTC_TIMESTAMP(6)",
+		UnixSecondsNow:      "UNIX_TIMESTAMP()",
+		UnixMillisNow:       "FLOOR(UNIX_TIMESTAMP(NOW(3)) * 1000)",
 	}
 }
 

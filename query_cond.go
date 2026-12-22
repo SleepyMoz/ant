@@ -489,13 +489,30 @@ func eachField[V comparable](v V, fields []*V) []Cond {
 // Past matches rows where a time column is before the current time.
 // SQLite uses the host clock when the query is rendered.
 // The field is a time of any Go type, such as a time.Time, a *time.Time, an
-// sql.Null[time.Time] or ant.DeletedAt, and a NULL one matches nothing, here
-// and in Future and Today.
-func Past[V any](field *V) Cond { return Col(field).LtExpr(Expr[V]{node: qb.Now{}}) }
+// sql.Null[time.Time], ant.UnixTime, ant.UnixMilli or ant.DeletedAt, and a NULL
+// one matches nothing, here and in Future and Today. A column that stores a
+// time as a Unix integer is compared with the clock as the same integer.
+func Past[V any](field *V) Cond { return clockCompare(field, qb.OpLt) }
 
 // Future matches rows where a time column is after the current time.
 // SQLite uses the host clock when the query is rendered.
-func Future[V any](field *V) Cond { return Col(field).GtExpr(Expr[V]{node: qb.Now{}}) }
+func Future[V any](field *V) Cond { return clockCompare(field, qb.OpGt) }
+
+// clockCompare compares field with the database's current time. A column that
+// stores a time as a Unix integer is compared with the clock as the same
+// number, so the comparison is between two integers on every database (#623).
+func clockCompare[V any](field *V, op qb.Op) Cond {
+	var node qb.Expr = qb.Now{}
+
+	switch heldType(reflect.TypeFor[V]()) {
+	case reflect.TypeFor[meta.UnixTime]():
+		node = qb.UnixNow{}
+	case reflect.TypeFor[meta.UnixMilli]():
+		node = qb.UnixNow{Milli: true}
+	}
+
+	return Col(field).compareExpr(op, Expr[V]{node: node})
+}
 
 // Today matches rows where a time column falls on the database's current date.
 // It returns ErrUnsupported on SQLite and SQL Server.

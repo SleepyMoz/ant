@@ -49,6 +49,8 @@ var syntax = dialect.Syntax{
 	RecursiveUnionAll:  true,
 	UTCTimes:           true,
 	Now:                "SYSUTCDATETIME()",
+	UnixSecondsNow:     "DATEDIFF_BIG(SECOND, '1970-01-01T00:00:00', SYSUTCDATETIME())",
+	UnixMillisNow:      "DATEDIFF_BIG(MILLISECOND, '1970-01-01T00:00:00', SYSUTCDATETIME())",
 	// A VALUES list takes 1000 rows at most (error 10738).
 	MaxRows: 1000,
 	// COLLATE takes a bare name: [Latin1_General_BIN] is a syntax error.

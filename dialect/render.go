@@ -581,6 +581,17 @@ func (r *renderer) node(e qb.Expr) {
 		default:
 			r.write("CURRENT_TIMESTAMP")
 		}
+	case qb.UnixNow:
+		switch {
+		case e.Milli && r.s.UnixMillisNow != "":
+			r.write(r.s.UnixMillisNow)
+		case e.Milli:
+			r.write("FLOOR(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) * 1000)::bigint")
+		case r.s.UnixSecondsNow != "":
+			r.write(r.s.UnixSecondsNow)
+		default:
+			r.write("FLOOR(EXTRACT(EPOCH FROM CURRENT_TIMESTAMP))::bigint")
+		}
 	case qb.Default:
 		r.need(DefaultKeyword)
 		r.write("DEFAULT")

@@ -181,6 +181,11 @@ type Syntax struct {
 	// Without an override, SQLite binds the host clock in
 	// TimeLayout; other dialects use CURRENT_TIMESTAMP.
 	Now string
+	// UnixSecondsNow and UnixMillisNow, if set, are the current time as whole
+	// seconds or milliseconds since 1970, for a column that stores a time that
+	// way. Without an override, EXTRACT(EPOCH FROM CURRENT_TIMESTAMP) is used.
+	UnixSecondsNow string
+	UnixMillisNow  string
 	// TimeLayout, if set, binds a time as text in this layout, after UTCTimes
 	// has put it in UTC, for a database that stores a time as text and whose
 	// own date functions read only some layouts.
