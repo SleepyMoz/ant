@@ -1,6 +1,7 @@
 package ant
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -47,8 +48,11 @@ func RawFile[T any](h Handle, fsys fs.FS, name string, args ...any) *RawQuery[T]
 		return r
 	}
 
-	text, err := fs.ReadFile(fsys, name)
-	r := Raw[T](h, string(text), args...)
+	data, err := fs.ReadFile(fsys, name)
+	// Some Windows editors save a UTF-8 file with a byte order mark, which the
+	// database does not accept before the first statement.
+	data = bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
+	r := Raw[T](h, string(data), args...)
 
 	if err != nil {
 		r.err = fmt.Errorf("ant: read raw query: %w", err)

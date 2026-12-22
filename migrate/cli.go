@@ -502,7 +502,7 @@ func (e *engine) preview(ctx context.Context, to string) error {
 			continue
 		}
 
-		e.say("%s\n", strings.TrimSpace(m.SQL))
+		e.say("%s\n", strings.TrimSpace(m.sqlText()))
 	}
 
 	if count == 0 {

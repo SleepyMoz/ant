@@ -5,6 +5,7 @@ import (
 	"embed"
 	"io/fs"
 	"testing"
+	"testing/fstest"
 
 	"github.com/stretchr/testify/require"
 
@@ -26,6 +27,20 @@ func TestRawFile(t *testing.T) {
 				db,
 				queries,
 				"testdata/adults.sql",
+				sql.Named("min", 18),
+			).All(ctx)
+			require.NoError(t, err)
+			require.Equal(t, []string{"Alice", "Carol"}, fixture.Names(got))
+		})
+
+		t.Run("a file with a UTF-8 byte order mark runs", func(t *testing.T) {
+			files := fstest.MapFS{
+				"adults.sql": {Data: []byte("\xef\xbb\xbfSELECT * FROM users WHERE age >= @min ORDER BY name")},
+			}
+			got, err := ant.RawFile[fixture.User](
+				db,
+				files,
+				"adults.sql",
 				sql.Named("min", 18),
 			).All(ctx)
 			require.NoError(t, err)

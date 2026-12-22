@@ -85,9 +85,17 @@ func (m Migration) key() string {
 	return m.Version
 }
 
+// utf8BOM is the byte order mark some Windows editors put before a UTF-8 file.
+const utf8BOM = "\ufeff"
+
+// sqlText is the migration's SQL without a leading UTF-8 byte order mark, for
+// running and reading it. Checksum keeps the mark, so a migration applied
+// before the mark was skipped still matches its history.
+func (m Migration) sqlText() string { return strings.TrimPrefix(m.SQL, utf8BOM) }
+
 // readDirectives fills what the leading comments say.
 func (m *Migration) readDirectives() error {
-	for line := range strings.Lines(m.SQL) {
+	for line := range strings.Lines(m.sqlText()) {
 		text := strings.TrimSpace(line)
 		if text == "" {
 			continue
@@ -146,7 +154,7 @@ func (m Migration) checkBody(d *schema.Dialect) error {
 	leading := true
 	number := 0
 
-	for line := range strings.Lines(m.SQL) {
+	for line := range strings.Lines(m.sqlText()) {
 		number++
 
 		text := strings.TrimSpace(line)
@@ -182,7 +190,7 @@ func (m Migration) checkBody(d *schema.Dialect) error {
 		return nil
 	}
 
-	for _, statement := range d.Runner.Split(d, m.SQL) {
+	for _, statement := range d.Runner.Split(d, m.sqlText()) {
 		if word := endsTransaction(statement); word != "" {
 			return fmt.Errorf(
 				"%w: %s has a %s of its own. ant runs each migration in a transaction, "+

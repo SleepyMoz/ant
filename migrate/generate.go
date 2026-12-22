@@ -1,6 +1,7 @@
 package migrate
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -514,7 +515,12 @@ func (t *tool) adopt(ctx context.Context, file, name string) error {
 		return err
 	}
 
-	body, roles := withoutRoles(t.d, withoutMetaCommands(string(data)))
+	dump, err := adoptText(file, data)
+	if err != nil {
+		return err
+	}
+
+	body, roles := withoutRoles(t.d, withoutMetaCommands(dump))
 	body, drops := withoutDrops(t.d, body)
 	text := fmt.Sprintf(
 		"-- The schema as it was when this project adopted ant, from %s.\n\n%s",
@@ -574,6 +580,22 @@ func (t *tool) adopt(ctx context.Context, file, name string) error {
 	)
 
 	return nil
+}
+
+// adoptText returns a dump as text, without a UTF-8 byte order mark. A UTF-16
+// file, which Windows PowerShell writes by default, is refused with the reason:
+// its bytes look like NULLs and quotes to the SQL statements.
+func adoptText(file string, data []byte) (string, error) {
+	switch {
+	case bytes.HasPrefix(data, []byte{0xFF, 0xFE}), bytes.HasPrefix(data, []byte{0xFE, 0xFF}):
+		return "", fmt.Errorf(
+			"%w: %s is UTF-16. Save the dump as UTF-8 and run adopt again",
+			ErrBadMigration,
+			filepath.Base(file),
+		)
+	}
+
+	return strings.TrimPrefix(string(data), utf8BOM), nil
 }
 
 // withoutRoles removes the statements of a dump that name roles: ownership and
@@ -963,7 +985,7 @@ func (t *tool) squash(ctx context.Context, name string, keep bool) error {
 
 		for _, m := range c.versioned {
 			if m.run == nil {
-				fmt.Fprintf(&body, "-- From %s\n%s\n\n", m.ID(), strings.TrimSpace(m.SQL))
+				fmt.Fprintf(&body, "-- From %s\n%s\n\n", m.ID(), strings.TrimSpace(m.sqlText()))
 			}
 		}
 	} else {

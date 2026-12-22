@@ -272,6 +272,44 @@ func TestAdoptFromADump(t *testing.T) {
 	})
 }
 
+// A dump saved with a UTF-8 byte order mark is adopted without it.
+func TestAdoptSkipsUTF8ByteOrderMark(t *testing.T) {
+	each(t, func(t *testing.T, p *project) {
+		file := filepath.Join(t.TempDir(), "schema.sql")
+		require.NoError(t, os.WriteFile(
+			file,
+			[]byte("\xef\xbb\xbfCREATE TABLE bom_test (id int);"),
+			0o644,
+		))
+
+		out := must[V1DB](p, "adopt", file)
+		require.Contains(t, out, "0001_baseline.up.sql")
+		require.NotContains(t, p.read("versions/0001_baseline.up.sql"), "\ufeff")
+
+		must[V1DB](p, "up")
+		require.NotEmpty(t, p.columns("bom_test"))
+	})
+}
+
+// A UTF-16 dump is refused with a clear reason instead of failing later on an
+// invisible character.
+func TestAdoptRefusesUTF16Dump(t *testing.T) {
+	each(t, func(t *testing.T, p *project) {
+		file := filepath.Join(t.TempDir(), "utf16.sql")
+		require.NoError(t, os.WriteFile(
+			file,
+			[]byte{0xFF, 0xFE, 'C', 0, 'R', 0, 'E', 0, 'A', 0, 'T', 0, 'E', 0},
+			0o644,
+		))
+
+		_, err := run[V1DB](p, "adopt", file)
+		require.ErrorIs(t, err, migrate.ErrBadMigration)
+		require.ErrorContains(t, err, "UTF-16")
+		require.ErrorContains(t, err, "UTF-8")
+		require.False(t, p.exists("versions/0001_baseline.up.sql"))
+	})
+}
+
 // mysqlDump is what mysqldump and mariadb-dump write for a table and a view over
 // it: each is dropped first, and the view is a placeholder until the end.
 const mysqlDump = "DROP TABLE IF EXISTS `named`;\n" +
