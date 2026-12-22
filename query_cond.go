@@ -775,6 +775,7 @@ func relatedSelect(
 				Right: r.Owner.Col(link.Local),
 			},
 		}
+		stmt.Where = append(stmt.Where, joinFilters(p.Joiner(), pivot)...)
 	}
 
 	stmt.Where = append(

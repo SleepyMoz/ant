@@ -209,16 +209,29 @@ func joinRelation(b *builder, kind qb.JoinKind, target source, r *meta.Relation,
 		alias := "ant_pivot" + strconv.Itoa(len(b.joins))
 		b.joined = append(b.joined, source{})
 
+		on := []qb.Cond{
+			qb.Compare{
+				Left:  owner.col(link.Local),
+				Op:    qb.OpEq,
+				Right: qb.Column{Alias: alias, Name: p.Local},
+			},
+		}
+
+		if b.state != nil {
+			jm, err := pivotJoinModel(b.state, p)
+			if err != nil {
+				b.fail(err)
+
+				return
+			}
+
+			on = append(on, joinFilters(jm, alias)...)
+		}
+
 		b.joins = append(b.joins, qb.Join{
 			Kind:   kind,
 			Source: qb.Source{Table: p.Table, Alias: alias},
-			On: []qb.Cond{
-				qb.Compare{
-					Left:  owner.col(link.Local),
-					Op:    qb.OpEq,
-					Right: qb.Column{Alias: alias, Name: p.Local},
-				},
-			},
+			On:     on,
 		})
 
 		b.joined = append(b.joined, s)

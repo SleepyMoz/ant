@@ -618,6 +618,7 @@ func configureThrough[E, V, A, C any](
 			Foreign:  key.Column,
 			ReadOnly: true,
 		}
+		out.relation.Pivot.SetJoiner(middle)
 
 		out.relation.ThroughKey = through
 	}

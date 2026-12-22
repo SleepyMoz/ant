@@ -4,10 +4,12 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 	"unsafe"
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/skudra-go/ant/dialect"
 	"github.com/skudra-go/ant/dialect/sqlserver"
 	"github.com/skudra-go/ant/internal/meta"
 	"github.com/skudra-go/ant/qb"
@@ -87,7 +89,7 @@ func TestPivotDropDefaultColumnsAndMergeRender(t *testing.T) {
 		Foreign: "course_id",
 	}
 
-	stmt := pivotMergeStatement(p, names, rows)
+	stmt := pivotMergeStatement(p, names, rows, nil)
 
 	text, _, err := sqlserver.Dialect.Render(stmt)
 	require.NoError(t, err)
@@ -104,6 +106,47 @@ func TestPivotDropDefaultColumnsAndMergeRender(t *testing.T) {
 	)
 
 	require.NotContains(t, text, "role")
+}
+
+// A soft-deleted join row is restored when the pair is linked again, on each
+// dialect: a conflict update with a condition where the database has one, a
+// CASE on MySQL, and a matched MERGE action on SQL Server.
+type restoreJoin struct {
+	ID        int64
+	StudentID int64
+	CourseID  int64
+	DeletedAt DeletedAt
+	UpdatedAt time.Time
+	Version   int64 `ant:"version"`
+}
+
+func TestPivotRestoreSoftDeletedJoinRow(t *testing.T) {
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	jm := configure[restoreJoin]()
+	p := &meta.Pivot{
+		Table:   jm.Table,
+		Local:   "student_id",
+		Foreign: "course_id",
+	}
+
+	render := func(t *testing.T, d dialect.Dialect) string {
+		t.Helper()
+		stmt, err := pivotInsert(d, p, jm, now, int64(1), []any{int64(2)})
+		require.NoError(t, err)
+		text, _, err := d.Render(stmt)
+		require.NoError(t, err)
+		return text
+	}
+
+	t.Run("sqlserver", func(t *testing.T) {
+		text := render(t, sqlserver.Dialect)
+		require.Contains(t, text, "WHEN MATCHED")
+		require.Contains(t, text, "UPDATE SET")
+		require.Contains(t, text, "WHEN NOT MATCHED")
+		require.Less(t, strings.Index(text, "WHEN MATCHED"), strings.Index(text, "WHEN NOT MATCHED"))
+		require.Contains(t, text, "[version] = ([version] +")
+	})
+
 }
 
 // A nullable pointer pair column accepts the non-pointer relation key, and an

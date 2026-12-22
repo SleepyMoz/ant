@@ -85,7 +85,36 @@ func models(db any) ([]*meta.Model, error) {
 		}
 	}
 
+	attachJoinModels(out)
+
 	return out, sameTable(out)
+}
+
+// attachJoinModels records the model that owns each pivot table, when the
+// context holds one, so that its filters apply to the links read through it.
+func attachJoinModels(list []*meta.Model) {
+	for _, owner := range list {
+		for _, r := range owner.Relations {
+			p := r.Pivot
+			if p == nil || p.Joiner() != nil {
+				continue
+			}
+
+			for _, m := range list {
+				if m.Table.Name != p.Table.Name || m.ReadOnly {
+					continue
+				}
+
+				if m.Column(p.Local) == nil || m.Column(p.Foreign) == nil {
+					continue
+				}
+
+				p.SetJoiner(m)
+
+				break
+			}
+		}
+	}
 }
 
 // checkModels checks every model of a context struct and every model its
@@ -145,6 +174,8 @@ func checkModels(db any, d dialect.Dialect) error {
 	if err := sameTable(tables); err != nil {
 		problems = append(problems, err)
 	}
+
+	attachJoinModels(seen)
 
 	for _, m := range seen {
 		if m.Err() == nil {

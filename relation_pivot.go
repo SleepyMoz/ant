@@ -66,6 +66,10 @@ func pivotKeys[T, R any](
 // and when the matching table is only a read-only view or another model sharing
 // the name (the caller then uses the two-column pivot path).
 func pivotJoinModel(s *state, p *meta.Pivot) (*meta.Model, error) {
+	if m := p.Joiner(); m != nil {
+		return m, nil
+	}
+
 	list, err := models(s.self)
 	if err != nil {
 		return nil, err
@@ -84,6 +88,16 @@ func pivotJoinModel(s *state, p *meta.Pivot) (*meta.Model, error) {
 	}
 
 	return nil, nil
+}
+
+// joinFilters returns the global filters of the join model jm, under alias,
+// which decide whether a join row counts as a link.
+func joinFilters(jm *meta.Model, alias string) []qb.Cond {
+	if jm == nil {
+		return nil
+	}
+
+	return modelFilters(source{model: jm, alias: alias}, nil)
 }
 
 // savedKey returns a key, or false for an entity not saved yet.
@@ -186,10 +200,15 @@ func Toggle[T, R any](ctx context.Context, h Handle, owner *T, rel *[]R, targets
 		return err
 	}
 
+	jm, err := pivotJoinModel(s, pivot)
+	if err != nil {
+		return err
+	}
+
 	key := link.Foreign
 
 	return s.transact(ctx, true, func(to exec.Executor) error {
-		removed, err := removeLinked(ctx, s, to, pivot, key, local, foreign)
+		removed, err := removeLinked(ctx, s, to, pivot, jm, key, local, foreign)
 		if err != nil {
 			return err
 		}
@@ -210,11 +229,6 @@ func Toggle[T, R any](ctx context.Context, h Handle, owner *T, rel *[]R, targets
 
 		if len(added) == 0 {
 			return nil
-		}
-
-		jm, err := pivotJoinModel(s, pivot)
-		if err != nil {
-			return err
 		}
 
 		stmt, err := pivotInsert(s.dialect, pivot, jm, s.settings.timestamp(), local, added)
@@ -238,11 +252,13 @@ func removeLinked(
 	s *state,
 	to exec.Executor,
 	pivot *meta.Pivot,
+	jm *meta.Model,
 	key *meta.Field,
 	local any,
 	foreign []any,
 ) ([]any, error) {
 	removal := pivotDelete(pivot, local, foreign)
+	removal.Where = append(removal.Where, joinFilters(jm, "")...)
 	column := []qb.Selected{{Value: qb.Column{Name: pivot.Foreign}}}
 
 	if dialect.Supports(s.dialect, dialect.ReturningDelete) {
@@ -314,6 +330,7 @@ func pivotInsert(
 	foreign []any,
 ) (qb.Statement, error) {
 	keys := pivotUniqueKeys(foreign)
+	conflict := pivotConflict(jm, now)
 
 	if len(keys) == 0 {
 		return &qb.Insert{Table: p.Table, Columns: []string{p.Local, p.Foreign}}, nil
@@ -333,11 +350,11 @@ func pivotInsert(
 				Table:    p.Table,
 				Columns:  columns,
 				Rows:     rows,
-				Conflict: &qb.Conflict{},
+				Conflict: conflict,
 			}, nil
 		}
 
-		return pivotMergeStatement(p, columns, rows), nil
+		return pivotMergeStatement(p, columns, rows, conflict), nil
 	}
 
 	columns := insertColumns(jm, false)
@@ -393,15 +410,61 @@ func pivotInsert(
 	}
 
 	if dialect.Supports(d, dialect.OnConflict) {
+		if len(conflict.Set) > 0 && !dialect.Supports(d, dialect.ConflictWhere) {
+			guardRestore(jm, conflict)
+		}
+
 		return &qb.Insert{
 			Table:    p.Table,
 			Columns:  columnNames,
 			Rows:     rows,
-			Conflict: &qb.Conflict{},
+			Conflict: conflict,
 		}, nil
 	}
 
-	return pivotMergeStatement(p, columnNames, rows), nil
+	return pivotMergeStatement(p, columnNames, rows, conflict), nil
+}
+
+// pivotConflict returns the conflict clause of a pivot insert. When the join
+// model has a soft delete, a pair whose row is soft-deleted brings that row
+// back: an explicit Link asks for the link to exist, and a soft-deleted join
+// row is not a link. An active pair is left alone, so repeating Link writes
+// nothing.
+func pivotConflict(jm *meta.Model, now time.Time) *qb.Conflict {
+	c := &qb.Conflict{}
+	if jm == nil || jm.SoftDelete == nil {
+		return c
+	}
+
+	soft := jm.SoftDelete
+
+	c.Where = []qb.Cond{
+		qb.IsNull{Left: qb.Column{Table: jm.Table, Name: soft.Column}, Negate: true},
+	}
+	c.Set = stamps(jm, nil, now)
+	c.Set = append(c.Set, qb.Assignment{Column: soft.Column, Value: qb.Param{Value: nil}})
+
+	return c
+}
+
+// guardRestore turns the conflict's condition into CASE expressions on a
+// database whose ON DUPLICATE KEY UPDATE takes no WHERE. The soft delete is the
+// last assignment, so every earlier assignment still sees the deleted row.
+func guardRestore(jm *meta.Model, c *qb.Conflict) {
+	if jm == nil || len(c.Where) == 0 {
+		return
+	}
+
+	if_ := qb.And{Children: c.Where}
+
+	for i, a := range c.Set {
+		c.Set[i].Value = qb.Case{
+			Whens: []qb.When{{If: if_, Then: a.Value}},
+			Else:  qb.Column{Table: jm.Table, Name: a.Column},
+		}
+	}
+
+	c.Where = nil
 }
 
 // pivotDropDefaultColumns returns the columns without default-tagged fields.
@@ -437,7 +500,7 @@ func pivotUniqueKeys(foreign []any) []any {
 
 // pivotMergeStatement renders the SQL Server path: a MERGE whose ON matches the
 // pair and whose only action inserts the full row when the pair is absent.
-func pivotMergeStatement(p *meta.Pivot, columns []string, rows [][]qb.Expr) *qb.Merge {
+func pivotMergeStatement(p *meta.Pivot, columns []string, rows [][]qb.Expr, restore *qb.Conflict) *qb.Merge {
 	const source = "ant_pairs"
 
 	pairColumns := []string{p.Local, p.Foreign}
@@ -456,14 +519,26 @@ func pivotMergeStatement(p *meta.Pivot, columns []string, rows [][]qb.Expr) *qb.
 		sourceColumns[i] = qb.Column{Alias: source, Name: c}
 	}
 
+	actions := make([]qb.MergeAction, 0, 2)
+
+	if restore != nil && len(restore.Set) > 0 {
+		actions = append(actions, qb.MergeAction{
+			Matched: true,
+			If:      restore.Where,
+			Set:     restore.Set,
+		})
+	}
+
+	actions = append(actions, qb.MergeAction{
+		Columns: columns,
+		Values:  sourceColumns,
+	})
+
 	return &qb.Merge{
-		Table: p.Table,
-		Using: qb.Source{Values: &qb.Values{Columns: columns, Rows: rows}, Alias: source},
-		On:    on,
-		Actions: []qb.MergeAction{{
-			Columns: columns,
-			Values:  sourceColumns,
-		}},
+		Table:   p.Table,
+		Using:   qb.Source{Values: &qb.Values{Columns: columns, Rows: rows}, Alias: source},
+		On:      on,
+		Actions: actions,
 	}
 }
 

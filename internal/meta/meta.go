@@ -521,7 +521,20 @@ type Pivot struct {
 	// ReadOnly means the table is a model of its own, reached in passing by a
 	// through relation, and is never written through it.
 	ReadOnly bool
+
+	joiner atomic.Pointer[Model]
 }
+
+// SetJoiner records the registered model that owns the join table, whose
+// filters then apply to the links read through it. The first model set stays.
+func (p *Pivot) SetJoiner(m *Model) {
+	if m != nil {
+		p.joiner.CompareAndSwap(nil, m)
+	}
+}
+
+// Joiner returns the registered model that owns the join table, or nil.
+func (p *Pivot) Joiner() *Model { return p.joiner.Load() }
 
 // Link is how a relation's rows connect. Local is on the relation's owner, and
 // Foreign is on its target. BelongsTo means the owner holds the foreign key.
