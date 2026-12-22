@@ -113,6 +113,8 @@ func (q *Query[T]) Chunk(ctx context.Context, size int, f func([]*T) error) erro
 		return fmt.Errorf("%w: chunk size %d", ErrPaging, size)
 	}
 
+	first := true
+
 	for offset := 0; ; offset += size {
 		page, ok := q.within(offset, size)
 		if !ok {
@@ -121,7 +123,17 @@ func (q *Query[T]) Chunk(ctx context.Context, size int, f func([]*T) error) erro
 
 		mark := q.state.tracker.Mark()
 
-		items, err := page.All(ctx)
+		// The first group is the caller's read. The later groups repeat it,
+		// so the N+1 warning skips them (#639).
+		readCtx := ctx
+
+		if !first {
+			readCtx = noRepeat(ctx)
+		}
+
+		first = false
+
+		items, err := page.All(readCtx)
 		if err != nil {
 			return err
 		}
@@ -176,6 +188,8 @@ func (q *Query[T]) ChunkByKey(ctx context.Context, size int, f func([]*T) error)
 
 	var after []any
 
+	first := true
+
 	for {
 		page := base.next()
 
@@ -197,7 +211,17 @@ func (q *Query[T]) ChunkByKey(ctx context.Context, size int, f func([]*T) error)
 
 		mark := q.state.tracker.Mark()
 
-		items, err := page.Limit(take).All(ctx)
+		// The first group is the caller's read. The later groups repeat it,
+		// so the N+1 warning skips them (#639).
+		readCtx := ctx
+
+		if !first {
+			readCtx = noRepeat(ctx)
+		}
+
+		first = false
+
+		items, err := page.Limit(take).All(readCtx)
 		if err != nil {
 			return err
 		}

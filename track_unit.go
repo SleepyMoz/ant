@@ -1995,7 +1995,8 @@ func (u *unit) createThenRead(
 		return err
 	}
 
-	rows, err := to.QueryContext(u.s.withTable(ctx, n.model.Table), text, args...)
+	// Reading back what the database filled is part of the write, not an N+1 read.
+	rows, err := to.QueryContext(noRepeat(u.s.withTable(ctx, n.model.Table)), text, args...)
 	if err != nil {
 		return err
 	}
@@ -2590,7 +2591,8 @@ func (u *unit) readBack(
 		columns[i] = qb.Selected{Value: qb.Column{Name: f.Column}}
 	}
 
-	rows, err := u.s.queryOn(ctx, to, &qb.Select{
+	// Reading back what the database filled is part of the write, not an N+1 read.
+	rows, err := u.s.queryOn(noRepeat(ctx), to, &qb.Select{
 		Columns: columns,
 		From:    qb.Source{Table: n.model.Table},
 		Where:   byKey,

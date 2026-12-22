@@ -127,6 +127,17 @@ func (s *settings) freshScopes() {
 
 type watchKey struct{}
 
+// noRepeatKey marks a statement ant runs itself in a loop, such as the next
+// group of Chunk, the parts of one batched Include and the read-back of a
+// write. The N+1 warning does not count it, since the advice cannot help and
+// the loop is ant's own (#639).
+type noRepeatKey struct{}
+
+// noRepeat marks ctx so the N+1 warning does not count the statement.
+func noRepeat(ctx context.Context) context.Context {
+	return context.WithValue(ctx, noRepeatKey{}, true)
+}
+
 // watch counts one scope's statements.
 type watch struct {
 	mu      sync.Mutex
@@ -180,16 +191,17 @@ func (d *diagnostics) After(ctx context.Context, s *Statement, o Outcome) {
 
 	limit := d.config.repeatLimit()
 	read := readsRows(s.SQL)
+	skip := ctx.Value(noRepeatKey{}) != nil
 
 	w.mu.Lock()
 	w.total += o.Duration
 
-	if read {
+	if read && !skip {
 		w.counts[s.SQL]++
 	}
 
 	over := d.config.Budget > 0 && w.total > d.config.Budget && !w.alerted["budget"]
-	repeated := read && limit > 0 && w.counts[s.SQL] > limit && !w.alerted[s.SQL]
+	repeated := read && !skip && limit > 0 && w.counts[s.SQL] > limit && !w.alerted[s.SQL]
 
 	if over {
 		w.alerted["budget"] = true

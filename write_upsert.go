@@ -713,7 +713,8 @@ func (t *Table[T]) upsertRows(
 	// this model's row to read back.
 	read.Where = append(read.Where, writeFilters(model)...)
 
-	return t.state.queryOn(ctx, to, read)
+	// Reading the stored row back is part of the upsert, not an N+1 read.
+	return t.state.queryOn(noRepeat(ctx), to, read)
 }
 
 // insertOptions configures InsertMany.
@@ -1124,7 +1125,8 @@ func (t *Table[T]) readBackByKey(
 		read.Columns = append(read.Columns, qb.Selected{Value: qb.Column{Name: f.Column}})
 	}
 
-	rows, err := t.state.queryOn(ctx, to, read)
+	// Reading the stored rows back is part of the insert, not an N+1 read.
+	rows, err := t.state.queryOn(noRepeat(ctx), to, read)
 	if err != nil {
 		return nil, err
 	}

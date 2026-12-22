@@ -355,7 +355,9 @@ func fetchRelated[R any](
 
 	var out []*R
 
-	for batch := range slices.Chunk(keys, loadSize(sub.state.dialect)) {
+	limit := loadSize(sub.state.dialect)
+
+	for batch := range slices.Chunk(keys, limit) {
 		q := sub.next()
 
 		q.where = append(
@@ -365,7 +367,14 @@ func fetchRelated[R any](
 
 		q.need(field)
 
-		found, err := q.fetch(ctx, q.relatedStatement(field))
+		// The parts of one Include are one read, not an N+1 pattern.
+		batchCtx := ctx
+
+		if len(keys) > limit {
+			batchCtx = noRepeat(ctx)
+		}
+
+		found, err := q.fetch(batchCtx, q.relatedStatement(field))
 		if err != nil {
 			return nil, err
 		}
@@ -495,8 +504,9 @@ func loadPivot[R any](
 	}
 
 	targets := &parentKeys{}
+	limit := loadSize(sub.state.dialect)
 
-	for batch := range slices.Chunk(groups.keys, loadSize(sub.state.dialect)) {
+	for batch := range slices.Chunk(groups.keys, limit) {
 		values := boundKeys(batch)
 
 		stmt := &qb.Select{
@@ -514,7 +524,14 @@ func loadPivot[R any](
 			stmt = sub.pivotWindow(p, link, field, values)
 		}
 
-		rows, err := sub.state.query(ctx, stmt)
+		// The parts of one Include are one read, not an N+1 pattern.
+		queryCtx := ctx
+
+		if len(groups.keys) > limit {
+			queryCtx = noRepeat(ctx)
+		}
+
+		rows, err := sub.state.query(queryCtx, stmt)
 		if err != nil {
 			return nil, nil, err
 		}
