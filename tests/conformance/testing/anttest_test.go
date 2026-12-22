@@ -19,6 +19,30 @@ import (
 //go:embed testdata/anttest
 var fixtures embed.FS
 
+type loadBytesFile struct {
+	ID   int64
+	Data []byte
+}
+
+func (loadBytesFile) Configure(b *ant.ModelBuilder[loadBytesFile]) { b.Table("files") }
+
+type loadBytesDB struct {
+	ant.Context
+	Files ant.Table[loadBytesFile]
+}
+
+type loadArrayArticle struct {
+	ID   int64
+	Tags []string
+}
+
+func (loadArrayArticle) Configure(b *ant.ModelBuilder[loadArrayArticle]) { b.Table("articles") }
+
+type loadArrayDB struct {
+	ant.Context
+	Articles ant.Table[loadArrayArticle]
+}
+
 // Load writes plain INSERTs, quoted the way the context's database quotes.
 func TestConformanceAnttestLoad(t *testing.T) {
 	testdb.ForEach(t, func(t *testing.T, target testdb.Target) {
@@ -40,6 +64,55 @@ func TestConformanceAnttestLoad(t *testing.T) {
 		require.Equal(t, "Ada", post.User.Name)
 		require.Equal(t, 36, post.User.Age)
 		require.Equal(t, 2026, post.User.CreatedAt.UTC().Year())
+	})
+}
+
+// A null in a fixture reaches a []byte column on SQL Server as SQL NULL, not
+// as an untyped nil that the driver converts to nvarchar.
+func TestConformanceAnttestLoadNullBytes(t *testing.T) {
+	testdb.ForOnly(t, []string{"sqlserver"}, func(t *testing.T, target testdb.Target) {
+		ctx := t.Context()
+
+		db, err := ant.Open[loadBytesDB](ctx, target.Dialect, target.DSN)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = db.Close() })
+		require.NoError(t, db.EnsureCreated(ctx))
+
+		anttest.Load(
+			t,
+			db,
+			fstest.MapFS{"files.json": {Data: []byte(`[{"id": 1, "data": null}]`)}},
+			"files.json",
+		)
+
+		file, err := db.Files.Find(ctx, int64(1))
+		require.NoError(t, err)
+		require.Nil(t, file.Data)
+	})
+}
+
+// A JSON array in a fixture reaches a PostgreSQL array column in array form,
+// with commas, quotes, backslashes and empty strings kept as one element.
+func TestConformanceAnttestLoadPostgresArray(t *testing.T) {
+	testdb.ForOnly(t, []string{"postgres"}, func(t *testing.T, target testdb.Target) {
+		ctx := t.Context()
+
+		db, err := ant.Open[loadArrayDB](ctx, target.Dialect, target.DSN)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = db.Close() })
+		require.NoError(t, db.EnsureCreated(ctx))
+
+		rows := `[{"id": 1, "tags": ["go", "a,b", "quote\"x", "", "NULL", "back\\slash"]}]`
+		anttest.Load(
+			t,
+			db,
+			fstest.MapFS{"articles.json": {Data: []byte(rows)}},
+			"articles.json",
+		)
+
+		article, err := db.Articles.Find(ctx, int64(1))
+		require.NoError(t, err)
+		require.Equal(t, []string{"go", "a,b", `quote"x`, "", "NULL", `back\slash`}, article.Tags)
 	})
 }
 

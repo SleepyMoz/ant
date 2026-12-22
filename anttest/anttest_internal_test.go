@@ -2,8 +2,81 @@ package anttest
 
 import (
 	"encoding/json"
+	"reflect"
 	"testing"
+
+	"github.com/skudra-go/ant/dialect/postgres"
+	"github.com/skudra-go/ant/dialect/sqlserver"
+	"github.com/skudra-go/ant/schema"
 )
+
+// A fixture null is written as SQL NULL, not bound as an untyped nil, so SQL
+// Server does not read it as nvarchar for a varbinary column.
+func TestInsertRowWritesNull(t *testing.T) {
+	statement, args, err := insertRow(
+		sqlserver.Dialect,
+		"files",
+		map[string]any{"id": json.Number("1"), "data": nil},
+		nil,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := "INSERT INTO [files] ([data], [id]) VALUES (NULL, ?)"
+	if statement != want {
+		t.Fatalf("got %s, want %s", statement, want)
+	}
+
+	if !reflect.DeepEqual(args, []any{int64(1)}) {
+		t.Fatalf("got args %#v, want [1]", args)
+	}
+}
+
+// An array in a PostgreSQL array column is written in array form, not JSON.
+func TestInsertRowWritesPostgresArray(t *testing.T) {
+	table := &schema.Table{
+		Name: "articles",
+		Columns: []*schema.Column{
+			{Name: "id", Type: "bigint"},
+			{Name: "tags", Type: "text[]"},
+		},
+	}
+
+	statement, args, err := insertRow(
+		postgres.Dialect,
+		"articles",
+		map[string]any{"id": json.Number("1"), "tags": []any{"go", "a,b"}},
+		table,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := `INSERT INTO "articles" ("id", "tags") VALUES (?, ?)`
+	if statement != want {
+		t.Fatalf("got %s, want %s", statement, want)
+	}
+
+	if !reflect.DeepEqual(args, []any{int64(1), `{"go","a,b"}`}) {
+		t.Fatalf("got args %#v", args)
+	}
+}
+
+// Array text quotes each element and escapes quotes and backslashes.
+func TestArrayLiteral(t *testing.T) {
+	got, err := arrayLiteral([]any{
+		"a,b", `quote"x`, `back\slash`, "NULL", "", json.Number("2"), true, nil,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := `{"a,b","quote\"x","back\\slash","NULL","",2,true,NULL}`
+	if got != want {
+		t.Fatalf("got %s, want %s", got, want)
+	}
+}
 
 // A fixture number that is not an int64 keeps every digit the file
 // wrote, so a decimal column stores it exactly (#567).

@@ -22,6 +22,7 @@ import (
 
 	"github.com/skudra-go/ant"
 	"github.com/skudra-go/ant/dialect"
+	"github.com/skudra-go/ant/schema"
 )
 
 // Isolate returns a context bound to a transaction that rolls back when t ends, so
@@ -116,8 +117,9 @@ func NoDiagnostics() Option {
 //	[{"id": 1, "name": "Ada", "created_at": "2026-01-01T00:00:00Z"}]
 //
 // Files load in the order given, so parents go first. Rows are written as they are,
-// with no hooks, defaults from Go, or timestamps. A nested object or array is
-// stored as JSON text, and an empty object, {}, is a row of the table's defaults.
+// with no hooks, defaults from Go, or timestamps. A nested object or an array in a
+// JSON column is stored as JSON text, an array in a PostgreSQL array column is
+// written in array form, and an empty object, {}, is a row of the table's defaults.
 // Names are quoted for the context's database, and a value must be in a form that
 // database reads: MySQL and MariaDB take a time as "2026-01-01 00:00:00", which
 // the others read too, and not with T and Z.
@@ -138,14 +140,33 @@ func Load[DB any](t testing.TB, db *DB, fsys fs.FS, files ...string) {
 		t.Fatalf("anttest: %T does not embed ant.Context", db)
 	}
 
+	d := h.Dialect()
+
+	var model *schema.Schema
+	if d.Name() == "postgres" {
+		s, err := ant.SchemaOf[DB](d)
+		if err != nil {
+			t.Fatalf("anttest: schema: %v", err)
+		}
+
+		model = s
+	}
+
 	for _, file := range files {
-		if err := loadFile(t, h, h.Dialect(), fsys, file); err != nil {
+		if err := loadFile(t, h, d, fsys, file, model); err != nil {
 			t.Fatalf("anttest: load %s: %v", file, err)
 		}
 	}
 }
 
-func loadFile(t testing.TB, h ant.Handle, d dialect.Dialect, fsys fs.FS, file string) error {
+func loadFile(
+	t testing.TB,
+	h ant.Handle,
+	d dialect.Dialect,
+	fsys fs.FS,
+	file string,
+	model *schema.Schema,
+) error {
 	data, err := fs.ReadFile(fsys, file)
 	if err != nil {
 		return err
@@ -167,6 +188,16 @@ func loadFile(t testing.TB, h ant.Handle, d dialect.Dialect, fsys fs.FS, file st
 		return err
 	}
 
+	var tableModel *schema.Table
+	if model != nil {
+		ref := schema.Ref{Name: table}
+		if schemaName, name, ok := strings.Cut(table, "."); ok {
+			ref = schema.Ref{Schema: schemaName, Name: name}
+		}
+
+		tableModel = model.Table(ref)
+	}
+
 	written := 0
 
 	for i, row := range rows {
@@ -180,7 +211,7 @@ func loadFile(t testing.TB, h ant.Handle, d dialect.Dialect, fsys fs.FS, file st
 			written = i
 		}
 
-		statement, args, err := insertRow(d, table, row)
+		statement, args, err := insertRow(d, table, row, tableModel)
 		if err != nil {
 			return fmt.Errorf("row %d: %w", i, err)
 		}
@@ -355,7 +386,12 @@ func advanceSequences(
 
 // insertRow writes one row's INSERT, with names quoted as d quotes them: a
 // double quote is a string to MySQL and MariaDB, which quote with backticks.
-func insertRow(d dialect.Dialect, table string, row map[string]any) (string, []any, error) {
+func insertRow(
+	d dialect.Dialect,
+	table string,
+	row map[string]any,
+	tableModel *schema.Table,
+) (string, []any, error) {
 	if len(row) == 0 {
 		if dialect.SyntaxOf(d).EmptyValues {
 			return "INSERT INTO " + quoteTable(d, table) + " () VALUES ()", nil, nil
@@ -371,20 +407,39 @@ func insertRow(d dialect.Dialect, table string, row map[string]any) (string, []a
 	}
 
 	slices.Sort(columns)
-	args := make([]any, len(columns))
+	args := make([]any, 0, len(columns))
 
 	marks := make([]string, len(columns))
 
 	for i, column := range columns {
+		columns[i] = d.Quote(column)
+
+		value := row[column]
+		if value == nil {
+			marks[i] = "NULL"
+
+			continue
+		}
+
 		marks[i] = "?"
 
-		value, err := plain(row[column])
+		if items, ok := value.([]any); ok && isArrayColumn(tableModel, column) {
+			text, err := arrayLiteral(items)
+			if err != nil {
+				return "", nil, err
+			}
+
+			args = append(args, text)
+
+			continue
+		}
+
+		plainValue, err := plain(value)
 		if err != nil {
 			return "", nil, err
 		}
 
-		args[i] = value
-		columns[i] = d.Quote(column)
+		args = append(args, plainValue)
 	}
 
 	return fmt.Sprintf(
@@ -401,6 +456,81 @@ func digits(number string) int {
 	whole := strings.NewReplacer("-", "", ".", "").Replace(mantissa)
 
 	return len(strings.TrimLeft(whole, "0"))
+}
+
+// isArrayColumn reports whether tableModel names column as a PostgreSQL array.
+func isArrayColumn(tableModel *schema.Table, column string) bool {
+	if tableModel == nil {
+		return false
+	}
+
+	c := tableModel.Column(column)
+
+	return c != nil && strings.HasSuffix(c.Type, "[]")
+}
+
+// arrayLiteral writes a JSON array as PostgreSQL's array text format. Strings
+// and objects are quoted, so commas, braces and NULL stay one element.
+func arrayLiteral(items []any) (string, error) {
+	var b strings.Builder
+
+	if err := writeArray(&b, items); err != nil {
+		return "", err
+	}
+
+	return b.String(), nil
+}
+
+func writeArray(b *strings.Builder, items []any) error {
+	b.WriteByte('{')
+
+	for i, item := range items {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+
+		if err := writeArrayElement(b, item); err != nil {
+			return err
+		}
+	}
+
+	b.WriteByte('}')
+
+	return nil
+}
+
+func writeArrayElement(b *strings.Builder, item any) error {
+	switch v := item.(type) {
+	case nil:
+		b.WriteString("NULL")
+	case string:
+		quoteArrayText(b, v)
+	case json.Number:
+		b.WriteString(v.String())
+	case bool:
+		if v {
+			b.WriteString("true")
+		} else {
+			b.WriteString("false")
+		}
+	case []any:
+		return writeArray(b, v)
+	default:
+		text, err := json.Marshal(v)
+		if err != nil {
+			return err
+		}
+
+		quoteArrayText(b, string(text))
+	}
+
+	return nil
+}
+
+func quoteArrayText(b *strings.Builder, text string) {
+	b.WriteByte('"')
+	b.WriteString(strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(text))
+	b.WriteByte('"')
 }
 
 func plain(v any) (any, error) {
