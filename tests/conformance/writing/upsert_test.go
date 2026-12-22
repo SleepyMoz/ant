@@ -425,3 +425,107 @@ func TestConformanceUpsertKeepsASoftDelete(t *testing.T) {
 		require.Equal(t, "back", back.Status)
 	})
 }
+
+// Member has a nullable unique column, the conflict of an upsert that inserts
+// the row on MySQL and MariaDB. A conflict column that is NULL, or one with a
+// default the entity leaves zero, is not in the row as the entity holds it, so
+// the read-back after the insert finds nothing by it and rolls the insert back
+// (#632).
+type Member struct {
+	ID    int64
+	Email *string `ant:"unique"`
+	Name  string
+}
+
+var Members = ant.Fields[Member]()
+
+type MemberDB struct {
+	ant.Context
+	Members ant.Table[Member]
+}
+
+func (Member) Configure(b *ant.ModelBuilder[Member]) { b.Table("conf_members") }
+
+// DefaultMember is unique on a column with a default the entity leaves zero.
+type DefaultMember struct {
+	ID   int64
+	Code string `ant:"unique,default='free'"`
+	Name string
+}
+
+var DefaultMembers = ant.Fields[DefaultMember]()
+
+type DefaultMemberDB struct {
+	ant.Context
+	Members ant.Table[DefaultMember]
+}
+
+func (DefaultMember) Configure(b *ant.ModelBuilder[DefaultMember]) {
+	b.Table("conf_default_members")
+}
+
+func TestConformanceUpsertWithNullOrDefaultConflict(t *testing.T) {
+	testdb.ForEach(t, func(t *testing.T, target testdb.Target) {
+		if !fixture.Has(target, dialect.OnConflict) {
+			t.Skipf("%s has no upsert", target.Name)
+		}
+
+		ctx := t.Context()
+
+		db, err := ant.Open[MemberDB](ctx, target.Dialect, target.DSN)
+		require.NoError(t, err)
+		t.Cleanup(func() { db.Close() })
+
+		require.NoError(t, db.EnsureCreated(ctx))
+		t.Cleanup(func() {
+			_, _ = target.DB.ExecContext(context.Background(), "DROP TABLE conf_members")
+		})
+
+		byEmail := ant.OnConflict(&Members.Email)
+
+		for _, tc := range []struct {
+			name     string
+			conflict *ant.Conflict
+		}{
+			{"DoUpdate", byEmail.DoUpdate(ant.F(&Members.Name))},
+			{"DoNothing", byEmail.DoNothing()},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				m := &Member{Name: "Ann"}
+				wrote, err := db.Members.Upsert(ctx, m, tc.conflict)
+				require.NoError(t, err)
+				require.True(t, wrote)
+				require.NotZero(t, m.ID)
+
+				stored, err := db.Members.Find(ctx, m.ID)
+				require.NoError(t, err)
+				require.Equal(t, "Ann", stored.Name)
+				require.Nil(t, stored.Email)
+
+				_, err = db.Members.Where(ant.Eq(&Members.ID, m.ID)).Delete(ctx)
+				require.NoError(t, err)
+			})
+		}
+
+		defaults, err := ant.Open[DefaultMemberDB](ctx, target.Dialect, target.DSN)
+		require.NoError(t, err)
+		t.Cleanup(func() { defaults.Close() })
+
+		require.NoError(t, defaults.EnsureCreated(ctx))
+		t.Cleanup(func() {
+			_, _ = target.DB.ExecContext(context.Background(), "DROP TABLE conf_default_members")
+		})
+
+		m := &DefaultMember{Name: "Ann"}
+		wrote, err := defaults.Members.Upsert(ctx, m, ant.OnConflict(&DefaultMembers.Code))
+		require.NoError(t, err)
+		require.True(t, wrote)
+		require.NotZero(t, m.ID)
+		require.Equal(t, "free", m.Code)
+
+		stored, err := defaults.Members.Find(ctx, m.ID)
+		require.NoError(t, err)
+		require.Equal(t, "free", stored.Code)
+		require.Equal(t, "Ann", stored.Name)
+	})
+}

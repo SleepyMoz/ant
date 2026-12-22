@@ -680,11 +680,27 @@ func (t *Table[T]) upsertRows(
 		return nil, ErrNotFound
 	}
 
-	// A conflict on a generated key the entity left zero reads the row back by a
-	// key it does not have: an inserted row, which MySQL counts as one, has the
-	// key LastInsertId gives.
-	if key := model.Key(); changed == 1 && key != nil && key.FromDatabase() &&
-		key.Value(e).IsZero() && slices.Contains(stmt.Conflict.Columns, key.Column) {
+	// Read the row back by the conflict's columns, unless one of them is NULL
+	// or was left to its default (#632). No comparison finds such a row, and
+	// the primary key it was inserted or updated with does.
+	key := model.Key()
+	byKey := false
+
+	for _, name := range stmt.Conflict.Columns {
+		f := model.Column(name)
+		if f == nil || !slices.Contains(stmt.Columns, name) ||
+			nullable(f) && f.Value(e).IsZero() {
+			byKey = true
+
+			break
+		}
+	}
+
+	// A key the database fills that the entity left zero reads the row back by
+	// a key it does not have: an inserted row, which MySQL counts as one, has
+	// the key LastInsertId gives.
+	if changed == 1 && key != nil && key.FromDatabase() && meta.IsInteger(key.Type) &&
+		key.Value(e).IsZero() && (byKey || slices.Contains(stmt.Conflict.Columns, key.Column)) {
 		id, err := result.LastInsertId()
 		if err != nil {
 			return nil, err
@@ -697,16 +713,22 @@ func (t *Table[T]) upsertRows(
 
 	read := &qb.Select{Columns: storedColumns(model), From: qb.Source{Table: model.Table}}
 
-	for _, name := range stmt.Conflict.Columns {
-		f := model.Column(name)
-		read.Where = append(
-			read.Where,
-			qb.Compare{
-				Left:  qb.Column{Name: name},
-				Op:    qb.OpEq,
-				Right: fieldParam(f, f.Value(e).Interface()),
-			},
-		)
+	if byKey && key != nil && !slices.ContainsFunc(model.Keys, func(f *meta.Field) bool {
+		return f.Value(e).IsZero()
+	}) {
+		read.Where = append(read.Where, keyConditions(model, e)...)
+	} else {
+		for _, name := range stmt.Conflict.Columns {
+			f := model.Column(name)
+			read.Where = append(
+				read.Where,
+				qb.Compare{
+					Left:  qb.Column{Name: name},
+					Op:    qb.OpEq,
+					Right: fieldParam(f, f.Value(e).Interface()),
+				},
+			)
+		}
 	}
 
 	// A conflict on a row the filters hide, which the update left alone, is not
