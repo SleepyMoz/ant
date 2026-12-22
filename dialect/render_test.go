@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/skudra-go/ant/dialect"
+	"github.com/skudra-go/ant/dialect/mysql"
 	"github.com/skudra-go/ant/dialect/postgres"
 	"github.com/skudra-go/ant/qb"
 )
@@ -424,6 +426,48 @@ func TestRenderFragmentArguments(t *testing.T) {
 
 	if _, _, err := postgres.Dialect.Render(stmt); err == nil {
 		t.Error("want an error for an unused argument")
+	}
+}
+
+// Today compares a time column with the current UTC date. MySQL and MariaDB
+// use UTC_DATE(), so a session time zone that is not UTC does not change which
+// rows match.
+func TestRenderCurrentDate(t *testing.T) {
+	users := &qb.TableRef{Name: "users"}
+	created := qb.Column{Table: users, Name: "created_at"}
+	stmt := &qb.Select{
+		Columns: []qb.Selected{{Value: created}},
+		From:    qb.Source{Table: users},
+		Where: []qb.Cond{qb.Fragment{
+			SQL:  "CAST(? AS date) = ?",
+			Args: []qb.Expr{created, qb.CurrentDate{}},
+		}},
+	}
+	cases := []struct {
+		name string
+		d    dialect.Dialect
+		want string
+	}{
+		{"postgres", postgres.Dialect, `SELECT "users"."created_at" FROM "users" WHERE (CAST("users"."created_at" AS date) = CURRENT_DATE)`},
+		{"mysql", mysql.Dialect, "SELECT `users`.`created_at` FROM `users` WHERE (CAST(`users`.`created_at` AS date) = UTC_DATE())"},
+		{"mariadb", mysql.MariaDB, "SELECT `users`.`created_at` FROM `users` WHERE (CAST(`users`.`created_at` AS date) = UTC_DATE())"},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got, args, err := c.d.Render(stmt)
+			if err != nil {
+				t.Fatalf("render: %v", err)
+			}
+
+			if got != c.want {
+				t.Errorf("got %q, want %q", got, c.want)
+			}
+
+			if len(args) != 0 {
+				t.Errorf("got args %v, want none", args)
+			}
+		})
 	}
 }
 

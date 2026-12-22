@@ -181,6 +181,10 @@ type Syntax struct {
 	// Without an override, SQLite binds the host clock in
 	// TimeLayout; other dialects use CURRENT_TIMESTAMP.
 	Now string
+	// CurrentDate, if set, is the current UTC date as SQL, for a database
+	// whose CURRENT_DATE reads the session's time zone. MySQL and MariaDB set
+	// UTC_DATE() there.
+	CurrentDate string
 	// TimeLayout, if set, binds a time as text in this layout, after UTCTimes
 	// has put it in UTC, for a database that stores a time as text and whose
 	// own date functions read only some layouts.

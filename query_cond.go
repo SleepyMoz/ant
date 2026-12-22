@@ -497,14 +497,20 @@ func Past[V any](field *V) Cond { return Col(field).LtExpr(Expr[V]{node: qb.Now{
 // SQLite uses the host clock when the query is rendered.
 func Future[V any](field *V) Cond { return Col(field).GtExpr(Expr[V]{node: qb.Now{}}) }
 
-// Today matches rows where a time column falls on the database's current date.
+// Today matches rows where a time column falls on the current UTC date.
 // It returns ErrUnsupported on SQLite and SQL Server.
 func Today[V any](field *V) Cond {
-	c := SQLCond("CAST(? AS date) = CURRENT_DATE", Col(field))
+	c := SQLCond("CAST(? AS date) = ?", Col(field), currentDate{})
 	c.node = needing(c.node, dialect.DateCast)
 
 	return c
 }
+
+// currentDate is the current UTC date as an expression, for SQLCond.
+type currentDate struct{}
+
+func (currentDate) parts() (qb.Expr, []*meta.Model, error) { return qb.CurrentDate{}, nil, nil }
+func (currentDate) canBeNull() bool                        { return false }
 
 // SQLCond returns a condition from raw SQL. Each ? takes the next argument, and
 // a different number of arguments than marks is an error. With no arguments, a
