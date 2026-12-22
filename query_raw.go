@@ -128,8 +128,12 @@ func (r *RawQuery[T]) All(ctx context.Context) ([]T, error) {
 }
 
 // First runs the statement and returns the first row, or ErrNotFound.
+//
+// The statement need not cap its rows: this reads the first one and closes the
+// rest unread, also when a package such as pgxext would otherwise copy every
+// row into memory first.
 func (r *RawQuery[T]) First(ctx context.Context) (*T, error) {
-	rows, err := r.rows(ctx)
+	rows, err := r.rows(exec.Streaming(ctx))
 	if err != nil {
 		return nil, err
 	}
