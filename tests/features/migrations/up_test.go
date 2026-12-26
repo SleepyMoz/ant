@@ -371,15 +371,25 @@ CREATE TABLE never (id int);
 			require.ErrorContains(t, err, "run repair")
 		})
 
-		t.Run("repair clears it, and a fixed file runs again", func(t *testing.T) {
-			p.sql("DROP TABLE half")
-
+		t.Run("repair clears it, and up says to remove what was left", func(t *testing.T) {
 			p.write(
 				"versions/0001_half.up.sql",
 				"-- ant:no-transaction\nCREATE TABLE half (id int);\n",
 			)
 
-			require.Contains(t, must[V1DB](p, "repair"), "Cleared the failed run")
+			out := must[V1DB](p, "repair")
+			require.Contains(t, out, "Cleared the failed run")
+			require.Contains(
+				t,
+				out,
+				"If it left tables behind, remove them first. If you finished it by hand instead, run baseline 0001.",
+			)
+
+			_, err := run[V1DB](p, "up")
+			require.ErrorIs(t, err, migrate.ErrNotBaselined)
+			require.ErrorContains(t, err, "remove what it made")
+
+			p.sql("DROP TABLE half")
 			must[V1DB](p, "up")
 
 			require.Equal(
