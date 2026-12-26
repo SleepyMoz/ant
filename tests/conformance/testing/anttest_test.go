@@ -5,6 +5,7 @@ import (
 	"embed"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -40,6 +41,44 @@ func TestConformanceAnttestLoad(t *testing.T) {
 		require.Equal(t, "Ada", post.User.Name)
 		require.Equal(t, 36, post.User.Age)
 		require.Equal(t, 2026, post.User.CreatedAt.UTC().Year())
+	})
+}
+
+// On SQLite, Load binds a fixture's time in the form ant writes, so a filter on
+// the same instant matches (#640).
+func TestConformanceAnttestLoadTimesMatchOnSQLite(t *testing.T) {
+	testdb.ForEach(t, func(t *testing.T, target testdb.Target) {
+		if target.Name != "sqlite" {
+			t.Skip("only SQLite stores times as text")
+		}
+
+		now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+		app := anttest.Isolate(t, fixture.OpenEmps(t, target, &now))
+
+		emps := `[
+			{"id": 1, "name": "Ada", "version": 1, "updated_at": "2026-01-01T12:00:00Z"},
+			{"id": 2, "name": "Bob", "version": 1, "updated_at": "2026-01-01 13:00:00+01:00"},
+			{"id": 3, "name": "Cy", "version": 1, "updated_at": "2026-01-01 12:00:00"}
+		]`
+
+		anttest.Load(
+			t,
+			app,
+			fstest.MapFS{"conf_emps.json": {Data: []byte(emps)}},
+			"conf_emps.json",
+		)
+
+		count, err := app.Emps.Where(ant.Eq(&fixture.Emps.UpdatedAt, now)).Count(t.Context())
+		require.NoError(t, err)
+		require.Equal(t, int64(3), count)
+
+		count, err = app.Emps.Where(ant.Gt(&fixture.Emps.UpdatedAt, now.Add(-time.Hour))).Count(t.Context())
+		require.NoError(t, err)
+		require.Equal(t, int64(3), count)
+
+		count, err = app.Emps.Where(ant.Lte(&fixture.Emps.UpdatedAt, now)).Count(t.Context())
+		require.NoError(t, err)
+		require.Equal(t, int64(3), count)
 	})
 }
 

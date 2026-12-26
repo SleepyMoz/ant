@@ -19,6 +19,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/skudra-go/ant"
 	"github.com/skudra-go/ant/dialect"
@@ -167,6 +168,11 @@ func loadFile(t testing.TB, h ant.Handle, d dialect.Dialect, fsys fs.FS, file st
 		return err
 	}
 
+	times, err := timeColumns(ctx, h, d, table)
+	if err != nil {
+		return err
+	}
+
 	written := 0
 
 	for i, row := range rows {
@@ -180,7 +186,7 @@ func loadFile(t testing.TB, h ant.Handle, d dialect.Dialect, fsys fs.FS, file st
 			written = i
 		}
 
-		statement, args, err := insertRow(d, table, row)
+		statement, args, err := insertRow(d, table, row, times)
 		if err != nil {
 			return fmt.Errorf("row %d: %w", i, err)
 		}
@@ -355,7 +361,14 @@ func advanceSequences(
 
 // insertRow writes one row's INSERT, with names quoted as d quotes them: a
 // double quote is a string to MySQL and MariaDB, which quote with backticks.
-func insertRow(d dialect.Dialect, table string, row map[string]any) (string, []any, error) {
+// On SQLite, a value in a column that holds a time is parsed into a time.Time,
+// so it binds in the form ant writes and comparisons match (#640).
+func insertRow(
+	d dialect.Dialect,
+	table string,
+	row map[string]any,
+	times map[string]bool,
+) (string, []any, error) {
 	if len(row) == 0 {
 		if dialect.SyntaxOf(d).EmptyValues {
 			return "INSERT INTO " + quoteTable(d, table) + " () VALUES ()", nil, nil
@@ -383,6 +396,10 @@ func insertRow(d dialect.Dialect, table string, row map[string]any) (string, []a
 			return "", nil, err
 		}
 
+		if times[strings.ToLower(column)] {
+			value = loadTime(value)
+		}
+
 		args[i] = value
 		columns[i] = d.Quote(column)
 	}
@@ -393,6 +410,66 @@ func insertRow(d dialect.Dialect, table string, row map[string]any) (string, []a
 		strings.Join(columns, ", "),
 		strings.Join(marks, ", "),
 	), args, nil
+}
+
+// timeColumns names the columns of table whose declared type holds a time, as
+// SQLite reports them. Other databases keep a time in a typed column and take
+// the text as it is written.
+func timeColumns(
+	ctx context.Context,
+	h ant.Handle,
+	d dialect.Dialect,
+	table string,
+) (map[string]bool, error) {
+	if d.Name() != "sqlite" {
+		return nil, nil
+	}
+
+	names, err := ant.Raw[string](
+		h,
+		"SELECT name FROM pragma_table_info(?) "+
+			"WHERE UPPER(type) IN ('DATE', 'DATETIME', 'TIME', 'TIMESTAMP')",
+		table,
+	).All(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("find time columns: %w", err)
+	}
+
+	out := make(map[string]bool, len(names))
+
+	for _, name := range names {
+		out[strings.ToLower(name)] = true
+	}
+
+	return out, nil
+}
+
+// sqliteTimeLayouts are the forms a fixture may write a time in. SQLite keeps
+// times as text and compares them lexically, so a value is parsed and bound in
+// ant's own layout instead.
+var sqliteTimeLayouts = []string{
+	time.RFC3339Nano,
+	"2006-01-02 15:04:05.999999999Z07:00",
+	"2006-01-02 15:04:05.999999999",
+	"2006-01-02T15:04:05.999999999",
+	"2006-01-02",
+}
+
+// loadTime parses a time written as text, and returns the value unchanged when
+// it is not one of the accepted forms.
+func loadTime(v any) any {
+	text, ok := v.(string)
+	if !ok {
+		return v
+	}
+
+	for _, layout := range sqliteTimeLayouts {
+		if at, err := time.Parse(layout, text); err == nil {
+			return at
+		}
+	}
+
+	return v
 }
 
 // digits counts the significant digits of a JSON number.
