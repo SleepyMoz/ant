@@ -417,3 +417,31 @@ func TestUpSendsAnExistingDatabaseToBaseline(t *testing.T) {
 		require.Equal(t, 1, scalar[int](p, "SELECT count(*) FROM accounts"))
 	})
 }
+
+// A first migration that sets its own schema does not collide with a table of
+// the same name in another schema, and does collide with one in its own (#628).
+func TestUpChecksTablesInTheSchemaTheFileSets(t *testing.T) {
+	eachPostgres(t, func(t *testing.T, p *project) {
+		t.Cleanup(func() {
+			p.sql("DROP SCHEMA IF EXISTS app CASCADE")
+			p.sql("DROP TABLE IF EXISTS public.widgets")
+		})
+
+		p.sql("CREATE TABLE public.widgets (id int)")
+		p.write(
+			"versions/0001_start.up.sql",
+			"CREATE SCHEMA app;\nSET search_path = app;\nCREATE TABLE widgets (id int);\n",
+		)
+
+		require.Contains(t, must[V1DB](p, "up"), "Applied 0001_start")
+
+		t.Run("a table in the schema the file sets is refused", func(t *testing.T) {
+			p.sql("DROP TABLE app.widgets")
+			p.sql("DELETE FROM ant_migrations")
+
+			_, err := run[V1DB](p, "up")
+			require.ErrorIs(t, err, migrate.ErrNotBaselined)
+			require.ErrorContains(t, err, "widgets")
+		})
+	})
+}

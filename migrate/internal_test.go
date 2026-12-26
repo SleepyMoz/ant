@@ -318,3 +318,41 @@ func (m *memoryStore) SaveSnapshot(_ context.Context, data []byte) error {
 
 	return nil
 }
+
+// A migration that sets search_path makes its unqualified tables in that
+// schema, so a table of the same name in another schema is not what it is up
+// against (#628).
+func TestCreatesFollowsSearchPath(t *testing.T) {
+	d, err := schema.Of(postgres.Dialect)
+	require.NoError(t, err)
+
+	e := &engine{d: d}
+
+	got := e.creates(
+		"CREATE SCHEMA app;\nSET search_path = app;\nCREATE TABLE widgets (id int);\n" +
+			"CREATE TABLE other.things (id int);\n",
+	)
+
+	require.Equal(t, []createdTable{
+		{name: "widgets", path: []string{"app"}},
+		{name: "other.things"},
+	}, got)
+
+	for sql, want := range map[string][]string{
+		"SET search_path TO app, public":        {"app", "public"},
+		"SET LOCAL search_path = \"My Schema\"": {"My Schema"},
+		"set session search_path = 'app'":       {"app"},
+		"SET search_path=app":                   {"app"},
+		"SET search_path=DEFAULT":               nil,
+		"SET search_path = ''":                  {},
+	} {
+		path, ok := searchPath(sql)
+		require.True(t, ok, sql)
+		require.Equal(t, want, path, sql)
+	}
+
+	for _, sql := range []string{"SET timezone = 'UTC'", "SET search_paths = app", "SELECT 1"} {
+		_, ok := searchPath(sql)
+		require.False(t, ok, sql)
+	}
+}

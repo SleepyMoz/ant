@@ -66,7 +66,7 @@ func (e *engine) repair(ctx context.Context) error {
 			switch {
 			case entry.State == Failed:
 				e.say(
-					"Cleared the failed run of %s, so up will run it again. If you finished it by hand, run baseline %s.",
+					"Cleared the failed run of %s, so up will run it again. Remove what the failed run made first. If you finished it by hand, run baseline %s.",
 					entry.ID,
 					versionOf(entry.ID),
 				)
