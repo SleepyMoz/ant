@@ -350,6 +350,7 @@ func (e *engine) resolveSchema(
 	}
 
 	user := ""
+
 	if slices.Contains(table.path, "$user") {
 		user, err = e.currentUser(ctx, q)
 		if err != nil {
@@ -390,6 +391,7 @@ func (e *engine) schemaNames(ctx context.Context, q schema.Querier) (map[string]
 	}
 
 	query := "SELECT schema_name FROM information_schema.schemata"
+
 	if e.d.Name == "postgres" {
 		query = "SELECT nspname FROM pg_catalog.pg_namespace"
 	}
@@ -422,6 +424,7 @@ func (e *engine) schemaNames(ctx context.Context, q schema.Querier) (map[string]
 // search_path stands for.
 func (e *engine) currentUser(ctx context.Context, q schema.Querier) (string, error) {
 	query := "SELECT current_user"
+
 	if e.d.Name == "mysql" || e.d.Name == "mariadb" {
 		query = "SELECT CURRENT_USER()"
 	}

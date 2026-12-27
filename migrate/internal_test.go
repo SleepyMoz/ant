@@ -661,19 +661,27 @@ func TestCreatesFollowsSearchPath(t *testing.T) {
 			"CREATE TABLE other.things (id int);\n",
 	)
 
-	require.Equal(t, []createdTable{
-		{name: "widgets", path: []string{"app"}, created: []string{"app"}},
-		{name: "other.things", created: []string{"app"}},
-	}, got)
+	require.Equal(
+		t,
+		[]createdTable{
+			{name: "widgets", path: []string{"app"}, created: []string{"app"}},
+			{name: "other.things", created: []string{"app"}},
+		},
+		got,
+	)
 
 	got = e.creates(
 		"SET search_path = app, public;\nCREATE SCHEMA IF NOT EXISTS \"My App\";\n" +
 			"SET search_path = \"My App\";\nCREATE TABLE widgets (id int);\n",
 	)
 
-	require.Equal(t, []createdTable{
-		{name: "widgets", path: []string{"My App"}, created: []string{"My App"}},
-	}, got)
+	require.Equal(
+		t,
+		[]createdTable{
+			{name: "widgets", path: []string{"My App"}, created: []string{"My App"}},
+		},
+		got,
+	)
 
 	for sql, want := range map[string][]string{
 		"SET search_path TO app, public":        {"app", "public"},

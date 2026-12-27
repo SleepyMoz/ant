@@ -379,6 +379,7 @@ CREATE TABLE never (id int);
 
 			out := must[V1DB](p, "repair")
 			require.Contains(t, out, "Cleared the failed run")
+
 			require.Contains(
 				t,
 				out,

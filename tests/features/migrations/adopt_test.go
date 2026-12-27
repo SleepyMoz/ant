@@ -445,6 +445,7 @@ func TestUpChecksTablesInTheSchemaTheFileSets(t *testing.T) {
 				"CREATE SCHEMA app;\nSET search_path = app;\n"+
 					"CREATE TABLE widgets (id int);\n",
 			)
+
 			p.sql("DELETE FROM ant_migrations")
 
 			_, err := run[V1DB](p, "up")
@@ -455,6 +456,7 @@ func TestUpChecksTablesInTheSchemaTheFileSets(t *testing.T) {
 		t.Run("a schema the file does not create falls through to public", func(t *testing.T) {
 			p.sql("DROP SCHEMA app CASCADE")
 			p.sql("DELETE FROM ant_migrations")
+
 			p.write(
 				"versions/0001_start.up.sql",
 				"SET search_path = app, public;\nCREATE TABLE widgets (id int);\n",
@@ -470,11 +472,13 @@ func TestUpChecksTablesInTheSchemaTheFileSets(t *testing.T) {
 				p,
 				"SELECT count(*) FROM pg_catalog.pg_namespace WHERE nspname = current_user",
 			)
+
 			if userSchema != 0 {
 				t.Skip("the current user's schema exists")
 			}
 
 			p.sql("DELETE FROM ant_migrations")
+
 			p.write(
 				"versions/0001_start.up.sql",
 				"SET search_path = \"$user\", public;\nCREATE TABLE widgets (id int);\n",
